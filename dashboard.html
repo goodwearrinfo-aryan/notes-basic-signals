@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes Basic — Signals</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --line:#232a33; --txt:#d7dde4; --dim:#8b949e;
+    --up:#2ebd8b; --down:#f2555a; --warn:#d9a03c; --acc:#4c8dff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  header{padding:18px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+  h1{margin:0;font-size:17px;letter-spacing:.3px}
+  .sub{color:var(--dim);font-size:12px;margin-top:4px}
+  .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 22px;
+    border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+  input,select{background:#0d1117;color:var(--txt);border:1px solid var(--line);
+    border-radius:6px;padding:6px 9px;font-size:13px}
+  input[type=number]{width:96px}
+  label.chk{display:flex;gap:6px;align-items:center;color:var(--dim);font-size:13px}
+  .grow{flex:1}
+  main{padding:8px 22px 40px}
+  table{width:100%;border-collapse:collapse}
+  th{position:sticky;top:53px;background:var(--bg);text-align:left;color:var(--dim);
+    font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;
+    padding:10px 8px;border-bottom:1px solid var(--line);cursor:pointer;white-space:nowrap}
+  td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+  tbody tr:hover{background:#12171e}
+  .num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+  .sym{font-weight:600}
+  .pat{font-weight:600}
+  .note{color:var(--dim);font-size:12px}
+  .pg{color:var(--dim);font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px;margin-left:6px}
+  .dir{font-size:11px;font-weight:700;letter-spacing:.5px;padding:3px 8px;border-radius:5px;text-transform:uppercase}
+  .dir.long{background:rgba(46,189,139,.15);color:var(--up)}
+  .dir.short{background:rgba(242,85,90,.15);color:var(--down)}
+  .rr.good{color:var(--up)} .rr.bad{color:var(--warn)}
+  .dots{display:inline-flex;gap:3px}
+  .dot{width:7px;height:7px;border-radius:50%;background:#2b323b}
+  .dot.on{background:var(--acc)}
+  .empty{padding:60px 20px;text-align:center;color:var(--dim)}
+  .empty code{background:#0d1117;padding:2px 6px;border-radius:4px;color:var(--txt)}
+  .drop{border:1px dashed var(--line);border-radius:8px;padding:10px 14px;color:var(--dim);font-size:13px}
+  .drop.over{border-color:var(--acc);color:var(--txt)}
+  footer{padding:16px 22px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+  footer ul{margin:6px 0 0;padding-left:18px}
+  svg{display:block}
+</style>
+</head>
+<body>
+<header>
+  <h1>Notes Basic — Signals</h1>
+  <div class="sub" id="meta">loading signals.json…</div>
+</header>
+
+<div class="bar">
+  <input id="q" placeholder="symbol…" size="12">
+  <select id="dir"><option value="">long + short</option><option>long</option><option>short</option></select>
+  <select id="pat"><option value="">all 19 patterns</option></select>
+  <label class="chk">min conf <input id="conf" type="range" min="0" max="5" value="0" style="width:80px"><span id="confv">0</span></label>
+  <label class="chk"><input id="rr2" type="checkbox"> 1:2 only (p25)</label>
+  <label class="chk">capital <input id="cap" type="number" value="200000" step="10000"></label>
+  <label class="chk">risk % <input id="risk" type="number" value="1" step="0.25" style="width:64px"></label>
+  <div class="grow"></div>
+  <div class="drop" id="drop">drop signals.json here</div>
+</div>
+
+<main>
+  <table>
+    <thead><tr>
+      <th data-k="symbol">Symbol</th>
+      <th data-k="bar_time">Bar</th>
+      <th data-k="name">Pattern</th>
+      <th>Bars</th>
+      <th data-k="direction">Dir</th>
+      <th data-k="entry" class="num">Entry</th>
+      <th data-k="stop" class="num">Stop</th>
+      <th data-k="target" class="num">Target</th>
+      <th data-k="rr" class="num">R:R</th>
+      <th data-k="qty" class="num">Qty</th>
+      <th data-k="riskamt" class="num">Risk</th>
+      <th data-k="score">Conf</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="empty" id="empty" hidden>nothing matches those filters</div>
+</main>
+
+<footer id="foot"></footer>
+
+<script>
+let DATA = {signals: []}, sortKey = 'score', sortDir = -1;
+const CHECKS = ['trend_ema','zone','volume_confirms','timeframe_ok','rsi_not_overbought','rsi_not_oversold'];
+const fmt = (n, d=2) => n==null ? '—' : Number(n).toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmt0 = n => n==null ? '—' : Math.round(n).toLocaleString('en-IN');
+
+function candles(bars, w=74, h=34){
+  const hi = Math.max(...bars.map(b=>b.h)), lo = Math.min(...bars.map(b=>b.l));
+  const span = Math.max(hi-lo, 1e-9), pad = 3;
+  const bw = (w - pad*2) / bars.length;
+  let s = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`;
+  bars.forEach((b,i)=>{
+    const y = v => pad + (hi - v)/span*(h-pad*2);
+    const up = b.c >= b.o, col = up ? '#2ebd8b' : '#f2555a';
+    const cx = pad + bw*i + bw/2;
+    s += `<line x1="${cx}" y1="${y(b.h)}" x2="${cx}" y2="${y(b.l)}" stroke="${col}" stroke-width="1"/>`;
+    const top = y(Math.max(b.o,b.c)), bot = y(Math.min(b.o,b.c));
+    s += `<rect x="${cx-bw*0.32}" y="${top}" width="${bw*0.64}" height="${Math.max(bot-top,1)}" fill="${col}"/>`;
+  });
+  return s + '</svg>';
+}
+
+function render(){
+  const q = document.getElementById('q').value.trim().toUpperCase();
+  const dir = document.getElementById('dir').value;
+  const pat = document.getElementById('pat').value;
+  const mc = +document.getElementById('conf').value;
+  const onlyRR = document.getElementById('rr2').checked;
+  const cap = +document.getElementById('cap').value || 0;
+  const risk = (+document.getElementById('risk').value || 0)/100;
+  document.getElementById('confv').textContent = mc;
+
+  let rows = DATA.signals.filter(s =>
+    (!q || s.symbol.toUpperCase().includes(q)) &&
+    (!dir || s.plan.direction === dir) &&
+    (!pat || s.key === pat) &&
+    s.confluence.score >= mc &&
+    (!onlyRR || s.plan.meets_min_rr)
+  );
+
+  rows.sort((a,b)=>{
+    const g = s => sortKey === 'direction' ? s.plan.direction
+      : sortKey === 'qty' ? qtyOf(s,cap,risk)
+      : sortKey === 'riskamt' ? qtyOf(s,cap,risk)*s.plan.risk
+      : sortKey === 'score' ? s.confluence.score
+      : s[sortKey] ?? s.plan[sortKey];
+    const x = g(a), y = g(b);
+    return (typeof x === 'string' ? String(x).localeCompare(String(y)) : x - y) * sortDir;
+  });
+
+  const tb = document.getElementById('rows');
+  tb.innerHTML = rows.map(s => {
+    const p = s.plan, q = qtyOf(s, cap, risk);
+    const dots = CHECKS.filter(c => c in s.confluence.checks)
+      .map(c => `<span class="dot ${s.confluence.checks[c]?'on':''}" title="${c}"></span>`).join('');
+    return `<tr>
+      <td class="sym">${s.symbol}</td>
+      <td class="note">${s.bar_time}</td>
+      <td><span class="pat">${s.name}</span><span class="pg">${s.page}</span><div class="note">${s.note}</div></td>
+      <td>${candles(s.bars||[])}</td>
+      <td><span class="dir ${p.direction}">${p.direction}</span></td>
+      <td class="num">${fmt(p.entry)}</td>
+      <td class="num">${fmt(p.stop)}</td>
+      <td class="num">${fmt(p.target)}</td>
+      <td class="num rr ${p.meets_min_rr?'good':'bad'}">${fmt(p.rr)}</td>
+      <td class="num">${q ? fmt0(q) : '—'}</td>
+      <td class="num">${q ? '₹'+fmt0(q*p.risk) : '—'}</td>
+      <td><span class="dots">${dots}</span> <span class="note">${s.confluence.score}/${s.confluence.of}</span></td>
+    </tr>`;
+  }).join('');
+  document.getElementById('empty').hidden = rows.length > 0;
+}
+
+function qtyOf(s, cap, risk){
+  const r = s.plan.risk;
+  return (!r || r <= 0 || !cap || !risk) ? 0 : Math.floor(cap*risk/r);
+}
+
+function load(obj){
+  DATA = obj;
+  const sel = document.getElementById('pat');
+  const seen = new Map();
+  DATA.signals.forEach(s => seen.set(s.key, s.name));
+  (DATA.patterns||[]).forEach(k => { if(!seen.has(k)) seen.set(k, k); });
+  sel.innerHTML = '<option value="">all 19 patterns</option>' +
+    [...seen].map(([k,n]) => `<option value="${k}">${n}${DATA.signals.some(s=>s.key===k)?'':' (0)'} </option>`).join('');
+  const m = DATA.meta || {};
+  document.getElementById('meta').textContent =
+    `${DATA.signals.length} signals · ${DATA.universe?.accepted?.length||0} symbols passed the p29/p30 screen` +
+    ` · ${DATA.interval||''} ${DATA.period||''} · generated ${DATA.generated||''}`;
+  const steps = (DATA.manual_steps||[]).map(x=>`<li>${x}</li>`).join('');
+  const rej = (DATA.universe?.rejected||[]).map(r=>`<li>${r.symbol} — ${r.rejects.join(', ')}</li>`).join('');
+  document.getElementById('foot').innerHTML =
+    (steps?`<b>Not computable from price data — do these by hand</b><ul>${steps}</ul>`:'') +
+    (rej?`<br><b>Screened out</b><ul>${rej}</ul>`:'') +
+    `<br>Signals are pattern detections from the notebook's rules, not advice. ` +
+    `Entry is the notebook's trigger price; nothing here knows about fills, slippage or your broker.`;
+  render();
+}
+
+document.querySelectorAll('th[data-k]').forEach(th => th.onclick = () => {
+  const k = th.dataset.k;
+  if (sortKey === k) sortDir *= -1; else { sortKey = k; sortDir = -1; }
+  render();
+});
+['q','dir','pat','conf','rr2','cap','risk'].forEach(id =>
+  document.getElementById(id).addEventListener('input', render));
+
+const drop = document.getElementById('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over');
+  const f = e.dataTransfer.files[0]; if(f) f.text().then(t => load(JSON.parse(t))); };
+drop.onclick = () => {
+  const i = document.createElement('input'); i.type='file'; i.accept='.json';
+  i.onchange = () => i.files[0].text().then(t => load(JSON.parse(t))); i.click();
+};
+
+fetch('signals.json').then(r => r.ok ? r.json() : Promise.reject(r.status))
+  .then(load)
+  .catch(() => { document.getElementById('meta').textContent =
+    'signals.json not found next to this file — run the scanner, or drop the JSON above.'; });
+</script>
+</body>
+</html>

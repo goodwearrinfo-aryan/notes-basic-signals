@@ -1,0 +1,264 @@
+//@version=6
+// Notes Basic — 19 candlestick pattern signals, straight from the notebook.
+// Zone logic follows p1/p6 (support = demand, resistance = supply, role reversal),
+// trend gates follow p23 (50/200 EMA), RSI and volume gates follow p22/p16.
+// Thresholds marked (DERIVED) are numbers the notebook states qualitatively —
+// "big body", "almost the same" — and are here so the rule can execute.
+indicator("Notes Basic — 19 Pattern Signals", overlay = true,
+     shorttitle = "NotesBasic", max_labels_count = 500)
+
+// ── thresholds ──────────────────────────────────────────────────────────────
+grpT = "Thresholds"
+dojiMax  = input.float(0.10, "Doji body max, % of range",   0.01, 0.5, 0.01, group = grpT)
+spinMax  = input.float(0.34, "Small body max (DERIVED)",     0.05, 0.9, 0.05, group = grpT)
+bigMin   = input.float(0.55, "Big body min (DERIVED)",       0.05, 0.9, 0.05, group = grpT)
+maruMin  = input.float(0.92, "Marubozu body min (DERIVED)",  0.50, 1.0, 0.01, group = grpT)
+wickMin  = input.float(2.00, "Long wick / body (DERIVED)",   1.00, 5.0, 0.10, group = grpT)
+smallMax = input.float(0.15, "Opposite wick max (DERIVED)",  0.01, 0.5,  0.01, group = grpT)
+haramax  = input.float(0.50, "Harami small/parent body",     0.10, 1.0,  0.05, group = grpT)
+pierce   = input.float(0.50, "Piercing / dark-cloud recovery (p18/p19)", 0.10, 1.0, 0.05, group = grpT)
+twTol    = input.float(0.15, "Tweezer equal-extreme tolerance, ATR (DERIVED)", 0.01, 1.0, 0.01, group = grpT)
+nearAtr  = input.float(0.75, "Zone proximity, ATR (DERIVED)", 0.10, 3.0, 0.05, group = grpT)
+plen     = input.int(2,      "Pivot length (p5 swing points)", 1, 10, group = grpT)
+minTouch = input.int(2,      "Min touches per zone (p5)", 1, 10, group = grpT)
+moveLen  = input.int(20,     "Trend lookback, bars (p10 'sustained')", 3, 200, group = grpT)
+rsiOB    = input.float(70,   "RSI overbought (p22/p23)", 50, 95, group = grpT)
+rsiOS    = input.float(30,   "RSI oversold (p22)", 5, 50, group = grpT)
+volMult  = input.float(1.25, "Volume confirmation vs 20-SMA (p16)", 1.0, 5.0, 0.05, group = grpT)
+useTrend = input.bool(true,  "Require 50/200 EMA trend (p23)", group = grpT)
+useZone  = input.bool(true,  "Require a support/resistance zone (p1/p6)", group = grpT)
+useVol   = input.bool(false, "Require volume confirmation (p16)", group = grpT)
+useRsi   = input.bool(false, "Require RSI filter (p22)", group = grpT)
+useTf    = input.bool(true,  "Engulfing on Daily/Hourly only (p14)", group = grpT)
+
+// ── per-pattern switches ────────────────────────────────────────────────────
+grpP = "Patterns"
+eHammer = input.bool(true, "1  Hammer (p9)",                          group = grpP)
+eInvHam = input.bool(true, "2  Inverted Hammer (p8)",                 group = grpP)
+eHangMn = input.bool(true, "3  Hanging Man (p10)",                    group = grpP)
+eShootS = input.bool(true, "4  Shooting Star (p11)",                  group = grpP)
+eDragon = input.bool(true, "5  Dragonfly Doji (p7)",                  group = grpP)
+eGravst = input.bool(true, "6  Gravestone Doji (p4)",                 group = grpP)
+eDoji   = input.bool(true, "7  Doji (p2-p3)",                         group = grpP)
+eSpinning = input.bool(true, "8  Spinning Top / Bottom (p12)",        group = grpP)
+eMaru   = input.bool(true, "9  Marubozu (p13)",                       group = grpP)
+eBullE  = input.bool(true, "10 Bullish Engulfing (p14)",              group = grpP)
+eBearE  = input.bool(true, "11 Bearish Engulfing (p14)",              group = grpP)
+eBullH  = input.bool(true, "12 Bullish Harami (p17)",                 group = grpP)
+eBearH  = input.bool(true, "13 Bearish Harami (p17)",                 group = grpP)
+ePierce = input.bool(true, "14 Piercing (p18)",                       group = grpP)
+eDark   = input.bool(true, "15 Dark Cloud Cover (p19)",               group = grpP)
+eTwTop  = input.bool(true, "16 Tweezer Top (p20)",                    group = grpP)
+eTwBot  = input.bool(true, "17 Tweezer Bottom (p21)",                 group = grpP)
+eMornS  = input.bool(true, "18 Morning Star (p36)",                   group = grpP)
+eEveS   = input.bool(true, "19 Evening Star (p36)",                   group = grpP)
+
+clrL = input.color(color.new(#089981, 0), "Long marker",  group = grpP)
+clrS = input.color(color.new(#f23645, 0), "Short marker", group = grpP)
+
+// ── context ─────────────────────────────────────────────────────────────────
+atr14   = ta.atr(14)
+emaFast = ta.ema(close, 50)
+emaSlow = ta.ema(close, 200)
+rsi14   = ta.rsi(close, 14)
+volAvg  = ta.sma(volume, 20)
+
+rng(i) => math.max(high[i] - low[i], 1e-9)
+bod(i) => math.abs(close[i] - open[i])
+bodP(i) => bod(i) / rng(i)
+upW(i) => high[i] - math.max(open[i], close[i])
+dnW(i) => math.min(open[i], close[i]) - low[i]
+bull(i) => close[i] > open[i]
+bear(i) => close[i] < open[i]
+big(i) => bodP(i) >= bigMin
+
+downMove = close < close[moveLen]
+upMove   = close > close[moveLen]
+volOK    = volume >= volMult * volAvg
+tfEngulfOK = not useTf or timeframe.isdaily or timeframe.in_seconds() == 3600
+
+// zone memory: pivot levels clustered within 0.6 ATR
+var float[] supLv = array.new<float>()
+var int[]   supN  = array.new<int>()
+var float[] resLv = array.new<float>()
+var int[]   resN  = array.new<int>()
+
+f_add(levels, counts, lv, tol) =>
+    bool done = false
+    int n = array.size(levels)
+    if n > 0
+        for i = 0 to n - 1
+            if not done and math.abs(array.get(levels, i) - lv) <= tol
+                int c = array.get(counts, i) + 1
+                array.set(counts, i, c)
+                array.set(levels, i, (array.get(levels, i) * (c - 1) + lv) / c)
+                done := true
+    if not done
+        array.push(levels, lv)
+        array.push(counts, 1)
+        if array.size(levels) > 80
+            array.shift(levels)
+            array.shift(counts)
+    done
+
+f_nearest(levels, counts, price, a, isSup) =>
+    float best = na
+    float bestD = na
+    int n = array.size(levels)
+    if n > 0
+        for i = 0 to n - 1
+            if array.get(counts, i) >= minTouch
+                float lv = array.get(levels, i)
+                float d = isSup ? (price - lv) / a : (lv - price) / a
+                // a wide confirmation bar closes away from the level it bounced
+                // off, so a level inside the recent range also counts (p6)
+                bool inside = lv >= low - 0.25 * a and lv <= high + 0.25 * a
+                bool engaged = (d >= -0.35 and d <= nearAtr) or inside
+                if engaged and (na(best) or math.abs(d) < math.abs(bestD))
+                    best := lv
+                    bestD := d
+    best
+
+pl = ta.pivotlow(low, plen, plen)
+ph = ta.pivothigh(high, plen, plen)
+if not na(pl)
+    f_add(supLv, supN, pl, atr14 * 0.60)
+if not na(ph)
+    f_add(resLv, resN, ph, atr14 * 0.60)
+
+support    = f_nearest(supLv, supN, close, atr14, true)
+resistance = f_nearest(resLv, resN, close, atr14, false)
+nearSup = not na(support)
+nearRes = not na(resistance)
+
+trendLongOK = not useTrend or (close > emaFast and emaFast > emaSlow)
+trendShortOK = not useTrend or (close < emaFast and emaFast < emaSlow)
+rsiLongOK = not useRsi or rsi14 < rsiOB
+rsiShortOK = not useRsi or rsi14 > rsiOS
+zoneLongOK = not useZone or nearSup
+zoneShortOK = not useZone or nearRes
+volLongOK = not useVol or volOK
+volShortOK = not useVol or volOK
+
+// ── 19 detectors ────────────────────────────────────────────────────────────
+hammerRaw = bodP(0) <= spinMax and dnW(0) >= wickMin * math.max(bod(0), atr14 * 0.05)
+     and upW(0) <= smallMax * rng(0) and downMove and nearSup
+invHamRaw = bodP(0) <= spinMax and upW(0) >= wickMin * math.max(bod(0), atr14 * 0.05)
+     and dnW(0) <= smallMax * rng(0) and downMove and nearSup
+hangManRaw = bodP(0) <= spinMax and dnW(0) >= wickMin * math.max(bod(0), atr14 * 0.05)
+     and upW(0) <= smallMax * rng(0) and upMove and nearRes
+shootRaw = bodP(0) <= spinMax and upW(0) >= wickMin * math.max(bod(0), atr14 * 0.05)
+     and dnW(0) <= smallMax * rng(0) and upMove and nearRes
+dragonRaw = bodP(0) <= dojiMax * 2 and dnW(0) / rng(0) >= 0.65
+     and upW(0) / rng(0) <= smallMax and downMove and nearSup
+gravRaw = bodP(0) <= dojiMax * 2 and upW(0) / rng(0) >= 0.65
+     and dnW(0) / rng(0) <= smallMax and upMove and nearRes
+dojiRaw = bodP(0) <= dojiMax and rng(0) >= 0.6 * atr14
+spinRaw = bodP(0) > dojiMax and bodP(0) <= spinMax
+     and math.min(dnW(0) / rng(0), upW(0) / rng(0)) >= 0.25
+     and math.abs(dnW(0) - upW(0)) / rng(0) <= 0.25
+maruRaw = bodP(0) >= maruMin and rng(0) >= atr14
+bullERaw = bear(1) and bull(0) and math.min(open[1], close[1]) >= math.min(open[0], close[0])
+     and math.max(open[1], close[1]) <= math.max(open[0], close[0])
+     and bod(0) > bod(1) and downMove and nearSup
+bearERaw = bull(1) and bear(0) and math.min(open[1], close[1]) >= math.min(open[0], close[0])
+     and math.max(open[1], close[1]) <= math.max(open[0], close[0])
+     and bod(0) > bod(1) and upMove and nearRes
+bullHRaw = big(1) and bear(1) and bull(0) and bod(0) <= haramax * bod(1)
+     and high[0] <= math.max(open[1], close[1]) and low[0] >= math.min(open[1], close[1])
+     and downMove and nearSup
+bearHRaw = big(1) and bull(1) and bear(0) and bod(0) <= haramax * bod(1)
+     and high[0] <= math.max(open[1], close[1]) and low[0] >= math.min(open[1], close[1])
+     and upMove and nearRes
+pierceRaw = big(1) and bear(1) and bull(0) and open[0] < close[1]
+     and close[0] >= (open[1] + close[1]) / 2 and close[0] < open[1]
+     and (close[0] - close[1]) / math.max(bod(1), 1e-9) >= pierce
+     and downMove and nearSup
+darkRaw = big(1) and bull(1) and bear(0) and open[0] > close[1]
+     and close[0] <= (open[1] + close[1]) / 2 and close[0] > open[1]
+     and (close[1] - close[0]) / math.max(bod(1), 1e-9) >= pierce
+     and upMove and nearRes
+twTopRaw = bull(1) and bear(0) and math.abs(high[0] - high[1]) <= twTol * atr14
+     and upMove and nearRes
+twBotRaw = bear(1) and bull(0) and math.abs(low[0] - low[1]) <= twTol * atr14
+     and downMove and nearSup
+mornRaw = big(2) and bear(2) and big(0) and bull(0) and bodP(1) <= 0.30
+     and close[0] >= (open[2] + close[2]) / 2 and downMove and nearSup
+eveRaw = big(2) and bull(2) and big(0) and bear(0) and bodP(1) <= 0.30
+     and close[0] <= (open[2] + close[2]) / 2 and upMove and nearRes
+
+// long side
+L1  = eHammer and hammerRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L2  = eInvHam and invHamRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L5  = eDragon and dragonRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L7  = eDoji and dojiRaw and downMove and nearSup and trendLongOK and rsiLongOK and volLongOK
+L8  = eSpinning and spinRaw and downMove and nearSup and trendLongOK and rsiLongOK and volLongOK
+L9  = eMaru and maruRaw and bull(0) and downMove and nearSup and trendLongOK and rsiLongOK and volLongOK
+L10 = eBullE and bullERaw and tfEngulfOK and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L12 = eBullH and bullHRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L14 = ePierce and pierceRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L17 = eTwBot and twBotRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+L18 = eMornS and mornRaw and trendLongOK and zoneLongOK and rsiLongOK and volLongOK
+
+// short side
+S3  = eHangMn and hangManRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S4  = eShootS and shootRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S6  = eGravst and gravRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S7  = eDoji and dojiRaw and upMove and nearRes and trendShortOK and rsiShortOK and volShortOK
+S8  = eSpinning and spinRaw and upMove and nearRes and trendShortOK and rsiShortOK and volShortOK
+S9  = eMaru and maruRaw and bear(0) and upMove and nearRes and trendShortOK and rsiShortOK and volShortOK
+S11 = eBearE and bearERaw and tfEngulfOK and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S13 = eBearH and bearHRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S15 = eDark and darkRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S16 = eTwTop and twTopRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+S19 = eEveS and eveRaw and trendShortOK and zoneShortOK and rsiShortOK and volShortOK
+
+longAny  = L1 or L2 or L5 or L7 or L8 or L9 or L10 or L12 or L14 or L17 or L18
+shortAny = S3 or S4 or S6 or S7 or S8 or S9 or S11 or S13 or S15 or S16 or S19
+
+longName = L1 ? "Hammer" : L2 ? "Inverted Hammer" : L5 ? "Dragonfly Doji"
+     : L7 ? "Doji" : L8 ? "Spinning Bottom" : L9 ? "Bullish Marubozu"
+     : L10 ? "Bullish Engulfing" : L12 ? "Bullish Harami" : L14 ? "Piercing"
+     : L17 ? "Tweezer Bottom" : L18 ? "Morning Star" : "Long"
+shortName = S3 ? "Hanging Man" : S4 ? "Shooting Star" : S6 ? "Gravestone Doji"
+     : S7 ? "Doji" : S8 ? "Spinning Top" : S9 ? "Bearish Marubozu"
+     : S11 ? "Bearish Engulfing" : S13 ? "Bearish Harami" : S15 ? "Dark Cloud Cover"
+     : S16 ? "Tweezer Top" : S19 ? "Evening Star" : "Short"
+
+plotshape(longAny,  "Long signal",  shape.triangleup,   location.belowbar, clrL, size = size.small, text = "L")
+plotshape(shortAny, "Short signal", shape.triangledown, location.abovebar, clrS, size = size.small, text = "S")
+
+plot(emaFast, "EMA 50",  color = color.new(#2962ff, 30), linewidth = 2)
+plot(emaSlow, "EMA 200", color = color.new(#ff6d00, 30), linewidth = 2)
+plot(nearSup ? support : na,    "Demand zone",   color = color.new(#089981, 0), style = plot.style_linebr, linewidth = 2)
+plot(nearRes ? resistance : na, "Supply zone",   color = color.new(#f23645, 0), style = plot.style_linebr, linewidth = 2)
+
+if longAny and barstate.isconfirmed
+    label.new(bar_index, low, longName, style = label.style_label_up,
+         color = color.new(clrL, 20), textcolor = color.white, size = size.small)
+if shortAny and barstate.isconfirmed
+    label.new(bar_index, high, shortName, style = label.style_label_down,
+         color = color.new(clrS, 20), textcolor = color.white, size = size.small)
+if longAny or shortAny
+    alert(longName + " / " + shortName + " @ " + str.tostring(close, format.mintick)
+         + " | SL " + str.tostring(longAny ? low : high, format.mintick),
+         alert.freq_once_per_bar_close)
+
+alertcondition(longAny,  "Any long pattern",  "Notes Basic long pattern printed")
+alertcondition(shortAny, "Any short pattern", "Notes Basic short pattern printed")
+
+var table t = table.new(position.top_right, 2, 6, bgcolor = color.new(color.black, 20), border_width = 1)
+white = color.white
+if barstate.islast
+    table.cell(t, 0, 0, "CMP", text_color = white)
+    table.cell(t, 1, 0, str.tostring(close, "#.##"), text_color = white)
+    table.cell(t, 0, 1, "Demand", text_color = white)
+    table.cell(t, 1, 1, na(support) ? "—" : str.tostring(support, "#.##"), text_color = white)
+    table.cell(t, 0, 2, "Supply", text_color = white)
+    table.cell(t, 1, 2, na(resistance) ? "—" : str.tostring(resistance, "#.##"), text_color = white)
+    table.cell(t, 0, 3, "RSI / trend", text_color = white)
+    table.cell(t, 1, 3, str.tostring(rsi14, "#") + " / " + (close > emaFast and emaFast > emaSlow ? "bull" : close < emaFast and emaFast < emaSlow ? "bear" : "mixed"), text_color = white)
+    table.cell(t, 0, 4, "Signal", text_color = white)
+    table.cell(t, 1, 4, longAny ? longName : shortAny ? shortName : "none", text_color = longAny ? clrL : shortAny ? clrS : color.gray)
+    table.cell(t, 0, 5, "Suggested SL", text_color = white)
+    table.cell(t, 1, 5, longAny ? str.tostring(low, "#.##") : shortAny ? str.tostring(high, "#.##") : "—", text_color = white)
