@@ -6,7 +6,7 @@ executable detectors, each citing the page it came from, and turns a detection
 into a full trade plan: trigger, entry, stop, target, R:R and quantity.
 
 Detection is rule-based, not statistical. Nothing here predicts anything, and
-none of it is backtested — see [Caveats](#caveats).
+it has only been backtested on crypto so far, where nothing cleared the bar — see [Caveats](#caveats).
 
 ## What's here
 
@@ -14,6 +14,9 @@ none of it is backtested — see [Caveats](#caveats).
 |---|---|
 | `engine.py` | The 19 detectors, zone/trend/RSI/volume context, trade-plan resolution, position sizing |
 | `tests.py` | Synthetic-bar verification of every pattern — 168 checks |
+| `backtest.py` | Walk-forward paper backtest per pattern against a paired coin-flip control, held to the 30-trade / CI / control / deflated-Sharpe bar |
+| `test_backtest.py` | Fills, control pairing, no-lookahead and verdict checks for the backtest |
+| `BACKTEST.md` | The first results (BTC/ETH daily, no pattern clears the bar) |
 | `scanner.py` | Fetches NSE data and emits signals as JSON |
 | `build.py` | Runs the tests, then generates `studio.html` |
 | `studio.html` | One self-contained file: signals, rulebook, Pine source. The committed copy is built from `--fixture`, so it opens with no setup |
@@ -55,8 +58,9 @@ requirement, allowed timeframes — is in [rulebook.md](rulebook.md).
 
 ## Caveats
 
-- **Not backtested.** These detectors reproduce the notebook's rules faithfully;
-  whether those rules make money is a separate, unanswered question.
+- **Backtested on crypto only.** `backtest.py` now answers whether the rules make
+  money. On BTC/ETH daily 2017-2026 no pattern clears the bar (see BACKTEST.md);
+  on NSE stocks, the market the notebook was written for, it's still unanswered.
 - **Thresholds marked `DERIVED` in `engine.py` are mine, not the notebook's.**
   The writer says "big body" and "almost the same"; a number was needed to
   execute. Those constants are the first thing to tune against real charts.
